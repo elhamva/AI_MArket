@@ -1,0 +1,24 @@
+[project]
+name = "ai-market"
+version = "0.1.0"
+description = "AI market signal pipeline: ingest, impact analysis, watchlist alerts"
+requires-python = ">=3.10"
+dependencies = [
+    "anthropic>=1.2.0",
+    "pydantic>=2.7",
+    "feedparser>=6.0",
+    "requests>=2.31",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+ai-market = "ai_market.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["ai_market*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
