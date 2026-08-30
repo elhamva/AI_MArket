@@ -272,3 +272,95 @@ def test_write_endpoints_fail_closed_in_production_without_a_token(tmp_path):
         pass
     with TestClient(create_app(settings, start_scheduler=False)) as test_client:
         assert test_client.get("/api/watchlists").status_code == 503
+
+
+# -- exposure posture ------------------------------------------------------
+#
+# The read API is open on purpose. These pin the things that make that safe:
+# operational detail is not public in production, a wedged scheduler stops
+# claiming readiness, and the open endpoints are throttled.
+
+
+def test_metrics_are_open_in_development(client):
+    assert client.get("/metrics").status_code == 200
+
+
+def _production_client(tmp_path, **overrides):
+    settings = build_settings(tmp_path, env="production", **overrides)
+    with db.session(settings.db_path):
+        pass
+    return TestClient(create_app(settings, start_scheduler=False))
+
+
+def test_metrics_require_a_token_in_production(tmp_path):
+    """Counter names and volumes are operational intelligence once exposed."""
+    test_client = _production_client(tmp_path)
+
+    assert test_client.get("/metrics").status_code == 401
+    assert test_client.get("/metrics", headers=auth()).status_code == 200
+
+
+def test_readyz_fails_when_an_enabled_scheduler_is_not_running(tmp_path):
+    """An API that answers while nothing is ingesting is a dead instance."""
+    settings = build_settings(tmp_path, run_interval_seconds=900)
+    with db.session(settings.db_path):
+        pass
+    scheduler = PipelineScheduler(settings, runner=lambda: RunReport())
+    # Never started: enabled, but no thread behind it.
+    test_client = TestClient(create_app(settings, scheduler=scheduler, start_scheduler=False))
+
+    response = test_client.get("/readyz")
+
+    assert response.status_code == 503
+    assert response.json()["checks"]["scheduler"] == {
+        "enabled": True,
+        "alive": False,
+        "last_status": "never_run",
+    }
+
+
+def test_readyz_passes_when_the_scheduler_is_deliberately_disabled(client):
+    """Manual-run deployments drive the pipeline from cron; that is not a fault."""
+    body = client.get("/readyz").json()
+    assert body["status"] == "ready"
+    assert body["checks"]["scheduler"]["enabled"] is False
+
+
+def test_requests_over_the_rate_limit_are_refused(tmp_path):
+    settings = build_settings(tmp_path, api_rate_limit_per_minute=3)
+    with db.session(settings.db_path):
+        pass
+    test_client = TestClient(create_app(settings, start_scheduler=False))
+
+    codes = [test_client.get("/api/stats").status_code for _ in range(5)]
+
+    assert codes == [200, 200, 200, 429, 429]
+    refused = test_client.get("/api/stats")
+    assert int(refused.headers["Retry-After"]) > 0
+
+
+def test_probes_are_never_rate_limited(tmp_path):
+    """An orchestrator polling /readyz must not throttle itself out of service."""
+    settings = build_settings(tmp_path, api_rate_limit_per_minute=1)
+    with db.session(settings.db_path):
+        pass
+    test_client = TestClient(create_app(settings, start_scheduler=False))
+
+    assert all(test_client.get("/healthz").status_code == 200 for _ in range(10))
+    assert all(test_client.get("/readyz").status_code == 200 for _ in range(10))
+
+
+def test_a_zero_limit_disables_throttling(tmp_path):
+    settings = build_settings(tmp_path, api_rate_limit_per_minute=0)
+    with db.session(settings.db_path):
+        pass
+    test_client = TestClient(create_app(settings, start_scheduler=False))
+
+    assert all(test_client.get("/api/stats").status_code == 200 for _ in range(20))
+
+
+def test_security_headers_are_set(client):
+    headers = client.get("/").headers
+    assert headers["X-Content-Type-Options"] == "nosniff"
+    assert headers["X-Frame-Options"] == "DENY"
+    assert headers["Referrer-Policy"] == "no-referrer"

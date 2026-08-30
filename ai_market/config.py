@@ -120,6 +120,14 @@ class Settings:
         default_factory=lambda: _env_int("AIM_RUN_INTERVAL_SECONDS", 900)
     )
     cors_origins: str = field(default_factory=lambda: _env("AIM_CORS_ORIGINS"))
+    #: Per-client request ceiling for the open read API. 0 disables it.
+    #: Distinct from rate_limit_seconds, which governs alert delivery.
+    api_rate_limit_per_minute: int = field(
+        default_factory=lambda: _env_int("AIM_API_RATE_LIMIT_PER_MINUTE", 120)
+    )
+    #: Honour X-Forwarded-For. Only set this behind a proxy you control -
+    #: otherwise clients can spoof the header and evade the rate limit.
+    trust_proxy: bool = field(default_factory=lambda: _env_bool("AIM_TRUST_PROXY", False))
 
     # -- derived ---------------------------------------------------------
 
@@ -177,6 +185,8 @@ class Settings:
             "rate_limit_seconds": self.rate_limit_seconds,
             "daily_alert_cap": self.daily_alert_cap,
             "run_interval_seconds": self.run_interval_seconds,
+            "api_rate_limit_per_minute": self.api_rate_limit_per_minute,
+            "trust_proxy": self.trust_proxy,
             "api_token_set": bool(self.api_token),
             "anthropic_key_set": bool(os.environ.get("ANTHROPIC_API_KEY", "").strip()),
             "resend_key_set": bool(self.resend_api_key),
@@ -267,6 +277,14 @@ class Settings:
             add("warning", "AIM_CORS_ORIGINS", "'*' allows any site to call this API")
         if self.run_interval_seconds and self.run_interval_seconds < 60:
             add("warning", "AIM_RUN_INTERVAL_SECONDS", "under 60s hammers upstream feeds")
+        if self.api_rate_limit_per_minute < 0:
+            add("error", "AIM_API_RATE_LIMIT_PER_MINUTE", "must not be negative")
+        elif self.api_rate_limit_per_minute == 0 and prod:
+            add(
+                "warning",
+                "AIM_API_RATE_LIMIT_PER_MINUTE",
+                "0 leaves the public read API unthrottled",
+            )
 
         problems.sort(key=lambda p: 0 if p.level == "error" else 1)
         return problems

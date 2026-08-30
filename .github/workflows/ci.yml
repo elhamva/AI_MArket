@@ -51,5 +51,8 @@ jobs:
           done
           curl -fsS http://127.0.0.1:8000/healthz
           curl -fsS http://127.0.0.1:8000/readyz
-          curl -fsS http://127.0.0.1:8000/metrics | head -5
+          # /metrics authenticates in production, so an unauthenticated scrape
+          # must be refused and an authenticated one must work.
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/metrics)" = "401"
+          curl -fsS -H "Authorization: Bearer ci-token" http://127.0.0.1:8000/metrics | head -5
           docker rm -f aim

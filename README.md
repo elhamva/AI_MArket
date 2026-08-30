@@ -152,8 +152,8 @@ makes it straightforward to schedule — e.g. `run` every 15 minutes from cron.
 |---|---|---|
 | `GET /` | — | Dashboard: layer tiles, filterable signal feed, alerts, feed health |
 | `GET /healthz` | — | Liveness. Always answers while the process is up |
-| `GET /readyz` | — | Readiness. 503 on an unreachable or out-of-date database, or a config error |
-| `GET /metrics` | — | Prometheus text exposition |
+| `GET /readyz` | — | Readiness. 503 on a bad database, a config error, or a dead scheduler |
+| `GET /metrics` | token in prod | Prometheus text exposition |
 | `GET /api/stats` | — | Counters, 7-day layer split, most active entities, scheduler state |
 | `GET /api/signals` | — | Analyzed items; filter by `layer`, `event_type`, `min_score`, `entity` |
 | `GET /api/signals/{id}` | — | One signal with its full analysis |
@@ -168,6 +168,26 @@ Reads are open because the dashboard is the point and none of it is secret. Writ
 and a run costs API calls and possibly SMS messages. In development a missing token
 leaves writes open; in production the service refuses to start without one, and fails
 closed if it somehow starts anyway.
+
+`/metrics` sits in between: open in development, token-required in production. Counter
+names and volumes are ordinary operational detail on a laptop and operational
+intelligence once the port is public, so a production scraper authenticates:
+
+```yaml
+# prometheus.yml
+scrape_configs:
+  - job_name: ai-market
+    authorization: { credentials: "$AIM_API_TOKEN" }
+    static_configs: [{ targets: ["ai-market:8000"] }]
+```
+
+Because the read API is open, it is also rate limited: `AIM_API_RATE_LIMIT_PER_MINUTE`
+(default 120) per client, with `Retry-After` on a 429. `/healthz` and `/readyz` are
+exempt — an orchestrator polling readiness must never throttle itself out of service.
+The limiter is per-process and in-memory, which is right for one instance; behind a load
+balancer across several, move the limit to the proxy. Set `AIM_TRUST_PROXY=true` only
+when a proxy you control sits in front, since otherwise a client can spoof
+`X-Forwarded-For` and evade the limit entirely.
 
 ## Deployment
 
@@ -202,6 +222,11 @@ Operational behaviour worth knowing:
   `AIM_LOG_FORMAT=json` emits one JSON object per line.
 - **A dead feed does not stop a run.** It is logged, recorded in `feed_state`, and
   skipped; `/api/feeds` and the dashboard show which sources are failing.
+- **A wedged scheduler fails readiness.** If the scheduler was meant to be running and
+  its thread is gone, the API still answers but nothing is being ingested or dispatched.
+  `/readyz` returns 503 so the instance is replaced instead of quietly doing nothing.
+- **Every request is logged** as one structured line (method, path, status, duration).
+  Query strings are deliberately omitted — they can carry a watchlist keyword.
 
 ## Configuration
 
@@ -224,6 +249,8 @@ Operational behaviour worth knowing:
 | `AIM_API_TOKEN` | — | Bearer token for write endpoints; required in production |
 | `AIM_RUN_INTERVAL_SECONDS` | `900` | Scheduled runs; `0` = manual/cron only |
 | `AIM_CORS_ORIGINS` | — | Comma-separated origins allowed to call the API |
+| `AIM_API_RATE_LIMIT_PER_MINUTE` | `120` | Per-client ceiling on the open read API; `0` disables |
+| `AIM_TRUST_PROXY` | `false` | Honour `X-Forwarded-For`; only behind a proxy you control |
 
 `ai-market doctor` prints every one of these (secrets as booleans, never values),
 the database's schema version and counters, and any configuration problem it finds.
@@ -259,13 +286,14 @@ consecutive-failure count.
 python -m pytest
 ```
 
-236 tests in about three seconds, with no network and no API key — the Claude call, the
+254 tests in about four seconds, with no network and no API key — the Claude call, the
 HTTP providers, and the feed hosts are all stubbed at their seams. On top of the alert
 rules, the compliance guard, rate limiting, idempotency and provider request shapes, they
 cover: configuration validation, secret redaction (including inside tracebacks), retry
 classification and backoff, schema migration from the previous release, conditional GET
 and feed failure handling, the daily cost cap, the scheduler's concurrency and error
-isolation, and every HTTP endpoint including both auth postures.
+isolation, the rate limiter and proxy-header handling, and every HTTP endpoint
+including both auth postures.
 
 ## Disclaimer
 

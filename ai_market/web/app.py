@@ -30,6 +30,12 @@ from .. import __version__, db
 from ..alerts.copy import DISCLAIMER
 from ..config import Settings, get_settings
 from ..models import ImpactAnalysis, Layer, Watchlist
+from .middleware import (
+    RateLimiter,
+    RateLimitMiddleware,
+    RequestLogMiddleware,
+    SecurityHeadersMiddleware,
+)
 from .schemas import AlertOut, RunOut, SignalOut, WatchlistIn, WatchlistOut
 from .scheduler import PipelineScheduler
 
@@ -65,6 +71,18 @@ def get_conn(request: Request) -> Iterator[sqlite3.Connection]:
         yield conn
     finally:
         conn.close()
+
+
+def require_token_in_production(request: Request) -> None:
+    """Guard for endpoints that are safe to open locally but not in production.
+
+    ``/metrics`` names every counter this instance keeps - alert volumes, feed
+    health, queue depth. That is fine on a laptop and is operational
+    intelligence on the public internet, so production scrapers authenticate.
+    """
+    settings: Settings = request.app.state.settings
+    if settings.is_production:
+        require_token(request)
 
 
 def require_token(request: Request) -> None:
@@ -168,6 +186,14 @@ def create_app(
     app.state.settings = settings
     app.state.scheduler = scheduler
 
+    app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(
+        RateLimitMiddleware,
+        limiter=RateLimiter(settings.api_rate_limit_per_minute),
+        trust_proxy=settings.trust_proxy,
+    )
+    app.add_middleware(RequestLogMiddleware)
+
     origins = settings.allowed_origins()
     if origins:
         app.add_middleware(
@@ -222,13 +248,30 @@ def create_app(
         if errors:
             ready = False
 
+        # A scheduler that was meant to run and is not is a dead instance
+        # wearing a healthy face: the API still answers, but nothing is being
+        # ingested or dispatched. Fail readiness so it is replaced.
+        sched = app.state.scheduler.status()
+        checks["scheduler"] = {
+            "enabled": sched["enabled"],
+            "alive": sched["alive"],
+            "last_status": sched["last_status"],
+        }
+        if sched["enabled"] and not sched["alive"]:
+            ready = False
+
         payload = {"status": "ready" if ready else "not_ready", "checks": checks}
         return JSONResponse(
             payload,
             status_code=status.HTTP_200_OK if ready else status.HTTP_503_SERVICE_UNAVAILABLE,
         )
 
-    @app.get("/metrics", response_class=PlainTextResponse, tags=["ops"])
+    @app.get(
+        "/metrics",
+        response_class=PlainTextResponse,
+        tags=["ops"],
+        dependencies=[Depends(require_token_in_production)],
+    )
     def metrics(conn: sqlite3.Connection = Depends(get_conn)) -> str:
         """Prometheus text exposition, built from the same counters as `stats`."""
         counters = db.stats(conn)
