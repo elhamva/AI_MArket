@@ -1,0 +1,32 @@
+services:
+  ai-market:
+    build: .
+    image: ai-market:latest
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      AIM_ENV: production
+      AIM_LOG_FORMAT: json
+      AIM_DB_PATH: /data/ai_market.db
+      # How often the pipeline ingests, analyzes, and dispatches.
+      AIM_RUN_INTERVAL_SECONDS: "900"
+      # Delivery policy. SMS bills per message; the daily cap is the cost ceiling.
+      AIM_RATE_LIMIT_SECONDS: "3600"
+      AIM_DAILY_ALERT_CAP: "12"
+      AIM_EMAIL_FROM: ${AIM_EMAIL_FROM:-alerts@example.com}
+    env_file:
+      # Secrets stay out of the compose file: ANTHROPIC_API_KEY, AIM_API_TOKEN,
+      # RESEND_API_KEY / SENDGRID_API_KEY, TWILIO_*.
+      - .env
+    volumes:
+      - ai-market-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  ai-market-data:

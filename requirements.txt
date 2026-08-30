@@ -2,3 +2,5 @@ anthropic>=1.2.0
 pydantic>=2.7
 feedparser>=6.0
 requests>=2.31
+fastapi>=0.110
+uvicorn[standard]>=0.27

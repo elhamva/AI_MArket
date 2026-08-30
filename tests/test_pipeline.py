@@ -175,3 +175,60 @@ def test_config_errors_abort_the_run_instead_of_looping(conn, settings, tmp_path
         pipeline.analyze(conn, analyzer=analyzer, settings=settings)
 
     assert analyzer.calls == 1
+
+
+# -- the poisoned-item guard ----------------------------------------------
+
+
+def test_an_item_that_always_fails_is_eventually_abandoned(conn, settings, tmp_path):
+    """One unanalyzable item must not consume the analysis budget of every run."""
+    from ai_market.agents.impact_analyzer import AnalyzerError
+
+    class AlwaysFails:
+        model = "stub"
+
+        def __init__(self):
+            self.calls = 0
+
+        def analyze(self, item):
+            self.calls += 1
+            raise AnalyzerError("upstream said no")
+
+    analyzer = AlwaysFails()
+    pipeline.ingest(conn, _feed(tmp_path))
+
+    for _ in range(db.MAX_ANALYSIS_ATTEMPTS + 2):
+        pipeline.analyze(conn, analyzer=analyzer, settings=settings)
+
+    # Two items, each tried exactly MAX_ANALYSIS_ATTEMPTS times, then dropped.
+    assert analyzer.calls == 2 * db.MAX_ANALYSIS_ATTEMPTS
+    assert db.stats(conn)["abandoned"] == 2
+    assert db.stats(conn)["pending"] == 0
+
+
+def test_a_failure_records_the_reason_for_debugging(conn, settings, tmp_path):
+    from ai_market.agents.impact_analyzer import AnalyzerError
+
+    class Failing:
+        model = "stub"
+
+        def analyze(self, item):
+            raise AnalyzerError("upstream said no")
+
+    pipeline.ingest(conn, _feed(tmp_path))
+    pipeline.analyze(conn, analyzer=Failing(), settings=settings)
+
+    row = db.unanalyzed_items(conn)[0]
+    assert row["analysis_attempts"] == 1
+    assert "upstream said no" in row["analysis_error"]
+
+
+def test_the_report_summarizes_every_outcome(conn, settings, tmp_path):
+    db.add_watchlist(conn, make_watchlist())
+    report = pipeline.run(conn, feeds=_feed(tmp_path), analyzer=_analyzer(), settings=settings)
+
+    assert report.as_dict()["ingested"] == 2
+    assert "capped=" in report.summary()
+    assert set(report.as_dict()) == {
+        "ingested", "analyzed", "analysis_errors", "sent", "rate_limited", "capped", "failed", "evaluated",
+    }

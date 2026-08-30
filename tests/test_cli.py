@@ -114,3 +114,84 @@ def test_custom_feed_is_ingested(tmp_path, capsys):
 def test_parser_requires_a_command():
     with pytest.raises(SystemExit):
         run()
+
+
+# -- operational commands --------------------------------------------------
+
+
+def test_doctor_reports_configuration_and_database_health(capsys):
+    run("init")
+    assert run("doctor") == 0
+
+    out = capsys.readouterr().out
+    assert "schema_version" in out and "up_to_date" in out
+    assert "email_provider" in out
+
+
+def test_doctor_never_prints_a_secret(capsys, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-supersecretvalue")
+    monkeypatch.setenv("AIM_API_TOKEN", "tok-supersecretvalue")
+    from ai_market.config import get_settings
+
+    get_settings(refresh=True)
+    run("init")
+    run("doctor")
+
+    captured = capsys.readouterr()
+    assert "supersecretvalue" not in captured.out + captured.err
+    assert "anthropic_key_set        True" in captured.out
+
+
+def test_doctor_exits_nonzero_on_a_configuration_error(capsys, monkeypatch):
+    monkeypatch.setenv("AIM_EMAIL_FROM", "not-an-address")
+    from ai_market.config import get_settings
+
+    get_settings(refresh=True)
+    run("init")
+
+    assert run("doctor") == 1
+    assert "AIM_EMAIL_FROM" in capsys.readouterr().err
+
+
+def test_demo_seeds_labelled_sample_signals(capsys):
+    run("init")
+    assert run("demo") == 0
+
+    out = capsys.readouterr().out
+    assert "synthetic demo signals" in out
+    assert "not real news" in out
+
+    from ai_market.config import get_settings
+
+    with db.session(get_settings().db_path) as conn:
+        assert db.stats(conn)["analyzed"] == 6
+
+
+def test_demo_is_idempotent(capsys):
+    run("init")
+    run("demo")
+    capsys.readouterr()
+    run("demo")
+    assert "seeded 0" in capsys.readouterr().out
+
+
+def test_serve_refuses_to_start_with_configuration_errors(capsys, monkeypatch):
+    """A bad config should fail at boot, not at the first delivery attempt."""
+    monkeypatch.setenv("AIM_ENV", "production")
+    monkeypatch.setenv("AIM_API_TOKEN", "")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    from ai_market.config import get_settings
+
+    get_settings(refresh=True)
+
+    assert run("serve") == 2
+    assert "refusing to start" in capsys.readouterr().err
+
+
+def test_history_reads_back_demo_entities(capsys):
+    run("init")
+    run("demo")
+    capsys.readouterr()
+
+    assert run("history", "Nvidia") == 0
+    assert "regulatory_action" in capsys.readouterr().out

@@ -38,6 +38,10 @@ class RunReport:
         return sum(1 for r in self.dispatched if r.status == "rate_limited")
 
     @property
+    def capped(self) -> int:
+        return sum(1 for r in self.dispatched if r.status == "capped")
+
+    @property
     def failed(self) -> int:
         return sum(1 for r in self.dispatched if r.status == "failed")
 
@@ -45,8 +49,21 @@ class RunReport:
         return (
             f"ingested={self.ingested} analyzed={self.analyzed} "
             f"analysis_errors={self.analysis_errors} sent={self.sent} "
-            f"rate_limited={self.rate_limited} failed={self.failed}"
+            f"rate_limited={self.rate_limited} capped={self.capped} failed={self.failed}"
         )
+
+    def as_dict(self) -> Dict[str, int]:
+        """The run's numbers, for /healthz and the metrics endpoint."""
+        return {
+            "ingested": self.ingested,
+            "analyzed": self.analyzed,
+            "analysis_errors": self.analysis_errors,
+            "sent": self.sent,
+            "rate_limited": self.rate_limited,
+            "capped": self.capped,
+            "failed": self.failed,
+            "evaluated": len(self.dispatched),
+        }
 
 
 def ingest(
@@ -56,7 +73,7 @@ def ingest(
 ) -> int:
     """Fetch feeds and store new items. Returns the count of genuinely new items."""
     new = 0
-    for item in sources.fetch_all(feeds, limit_per_feed=limit_per_feed):
+    for item in sources.fetch_all(feeds, limit_per_feed=limit_per_feed, conn=conn):
         if db.upsert_item(conn, item) is not None:
             new += 1
     logger.info("ingested %d new items", new)
@@ -83,7 +100,16 @@ def analyze(
             # Misconfiguration affects every item - stop rather than log it N times.
             raise
         except AnalyzerError as exc:
-            logger.warning("analysis failed for %s: %s", item.url, exc)
+            # Count the attempt so an item that can never be analyzed - a dead
+            # link, a body the model always refuses - eventually stops being
+            # picked up instead of consuming budget on every future run.
+            attempts = db.record_analysis_failure(conn, int(row["id"]), str(exc))
+            if attempts >= db.MAX_ANALYSIS_ATTEMPTS:
+                logger.error(
+                    "giving up on %s after %d failed attempts: %s", item.url, attempts, exc
+                )
+            else:
+                logger.warning("analysis failed for %s (attempt %d): %s", item.url, attempts, exc)
             errors += 1
             continue
         # Generated once here so the stored copy is exactly what gets sent.

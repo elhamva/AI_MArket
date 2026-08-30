@@ -203,3 +203,119 @@ def test_unanalyzed_items_are_left_alone(conn, settings, item, watchlist):
 
     assert dispatcher.dispatch_pending(conn) == []
     assert email.sent == []
+
+
+# -- the daily cost ceiling ------------------------------------------------
+#
+# SMS bills per message. The hourly rate limit alone still allows 24 alerts a
+# day per user; the cap is what bounds the invoice on a loud news day.
+
+
+def _cap_settings(tmp_path, cap):
+    from ai_market.config import Settings
+
+    return Settings(
+        db_path=str(tmp_path / "cap.db"),
+        rate_limit_seconds=0,  # isolate the cap from the hourly limit
+        daily_alert_cap=cap,
+        email_provider="console",
+        sms_provider="console",
+    )
+
+
+def _dispatch_n(conn, settings, channel, n):
+    from ai_market.alerts.dispatcher import AlertDispatcher
+    from tests.conftest import make_analysis, make_item
+
+    dispatcher = AlertDispatcher(settings=settings, channels={"email": channel, "sms": channel})
+    results = []
+    for index in range(n):
+        item = make_item(url=f"https://example.com/capped-{index}")
+        item.id = db.upsert_item(conn, item)
+        results.extend(dispatcher.dispatch_item(conn, item, make_analysis()))
+    return results
+
+
+def test_alerts_stop_once_a_user_hits_the_daily_cap(conn, tmp_path):
+    from tests.conftest import RecordingChannel, make_watchlist
+
+    db.add_watchlist(conn, make_watchlist())
+    channel = RecordingChannel()
+
+    results = _dispatch_n(conn, _cap_settings(tmp_path, cap=3), channel, 5)
+
+    assert [r.status for r in results] == ["sent", "sent", "sent", "capped", "capped"]
+    assert len(channel.sent) == 3  # the cap is applied before the provider is touched
+
+
+def test_a_capped_alert_is_recorded_with_its_reason(conn, tmp_path):
+    from tests.conftest import RecordingChannel, make_watchlist
+
+    db.add_watchlist(conn, make_watchlist())
+
+    results = _dispatch_n(conn, _cap_settings(tmp_path, cap=1), RecordingChannel(), 2)
+
+    assert results[1].status == "capped"
+    assert "1/24h" in results[1].reason
+    assert db.stats(conn)["alerts_capped"] == 1
+
+
+def test_a_zero_cap_disables_the_ceiling(conn, tmp_path):
+    from tests.conftest import RecordingChannel, make_watchlist
+
+    db.add_watchlist(conn, make_watchlist())
+    channel = RecordingChannel()
+
+    results = _dispatch_n(conn, _cap_settings(tmp_path, cap=0), channel, 4)
+
+    assert all(r.status == "sent" for r in results)
+    assert len(channel.sent) == 4
+
+
+def test_the_cap_counts_only_the_last_24_hours(conn):
+    """Yesterday's alerts must not hold today's back."""
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    watchlist_id = db.add_watchlist(conn, make_watchlist())
+    for index in range(3):
+        item_id = db.upsert_item(conn, make_item(url=f"https://example.com/old-{index}"))
+        db.record_alert(
+            conn,
+            item_id=item_id,
+            watchlist_id=watchlist_id,
+            user_id="ev",
+            channel="email",
+            subject="s",
+            body="b",
+            status="sent",
+            sent=True,
+        )
+        conn.execute(
+            "UPDATE alerts SET sent_at = ? WHERE item_id = ?",
+            ((now - timedelta(hours=30)).isoformat(timespec="seconds"), item_id),
+        )
+    conn.commit()
+
+    assert db.within_daily_cap(conn, "ev", cap=3, now=now) is True
+    assert db.alerts_sent_since(conn, "ev", now - timedelta(hours=24)) == 0
+
+
+def test_the_rate_limit_is_checked_before_the_cap(conn, tmp_path):
+    """Both suppress; the more specific reason is the one worth reporting."""
+    from ai_market.config import Settings
+    from tests.conftest import RecordingChannel, make_watchlist
+
+    db.add_watchlist(conn, make_watchlist())
+    settings = Settings(
+        db_path=str(tmp_path / "both.db"),
+        rate_limit_seconds=3600,
+        daily_alert_cap=1,
+        email_provider="console",
+        sms_provider="console",
+    )
+
+    results = _dispatch_n(conn, settings, RecordingChannel(), 2)
+
+    assert results[0].status == "sent"
+    assert results[1].status == "rate_limited"
