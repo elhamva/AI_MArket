@@ -1,0 +1,16 @@
+.git
+.github
+.pytest_cache
+__pycache__
+*.pyc
+*.egg-info
+.venv
+venv
+data
+*.db
+*.sqlite3
+.env
+tests
+deploy
+docker-compose.yml
+Dockerfile

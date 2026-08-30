@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Run the test suite
+        run: python -m pytest -q
+      - name: Configuration check
+        # Proves the app boots and reports its own health without credentials.
+        run: python -m ai_market doctor
+        env:
+          AIM_DB_PATH: ${{ runner.temp }}/ci.db
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image
+        run: docker build -t ai-market:ci .
+      - name: Boot it and check the probes
+        run: |
+          docker run -d --name aim -p 8000:8000 \
+            -e AIM_API_TOKEN=ci-token \
+            -e ANTHROPIC_API_KEY=ci-placeholder \
+            -e AIM_RUN_INTERVAL_SECONDS=0 \
+            ai-market:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/readyz > /dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8000/healthz
+          curl -fsS http://127.0.0.1:8000/readyz
+          curl -fsS http://127.0.0.1:8000/metrics | head -5
+          docker rm -f aim

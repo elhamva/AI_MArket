@@ -1,22 +1,24 @@
 """Command line interface.
 
     python -m ai_market init
+    python -m ai_market doctor
     python -m ai_market watchlist add --user ev --keywords Nvidia,"chip export ban" \
         --layers hardware --threshold 60 --channel email --email me@example.com
     python -m ai_market run
+    python -m ai_market serve
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import logging
 import sys
 from typing import List, Optional, Sequence
 
-from . import db, pipeline, sources
+from . import db, demo, pipeline, sources
 from .agents.impact_analyzer import AnalyzerConfigError
-from .config import get_settings
+from .config import Settings, get_settings
+from .logging_setup import configure_logging
 from .models import Channel, Layer, Watchlist
 
 
@@ -26,10 +28,11 @@ def _split_csv(value: Optional[str]) -> List[str]:
     return [part.strip() for part in value.split(",") if part.strip()]
 
 
-def _configure_logging(verbose: bool) -> None:
-    logging.basicConfig(
-        level=logging.DEBUG if verbose else logging.INFO,
-        format="%(levelname)s %(name)s: %(message)s",
+def _configure_logging(verbose: bool, settings: Settings) -> None:
+    configure_logging(
+        level="DEBUG" if verbose else settings.log_level,
+        fmt=settings.log_format,
+        secrets=settings.secrets(),
     )
 
 
@@ -79,6 +82,73 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         return 2
     print(f"analyzed {analyzed} items ({errors} errors)")
     return 1 if errors and not analyzed else 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    """Check the configuration and the database before anything depends on them."""
+    settings = get_settings()
+    print("configuration")
+    for key, value in settings.redacted().items():
+        print(f"  {key:24} {value}")
+
+    print("\ndatabase")
+    try:
+        with db.session(settings.db_path) as conn:
+            for key, value in db.healthcheck(conn).items():
+                print(f"  {key:24} {value}")
+            for key, value in db.stats(conn).items():
+                print(f"  {key:24} {value}")
+    except Exception as exc:
+        print(f"  UNREACHABLE: {exc}", file=sys.stderr)
+        return 2
+
+    problems = settings.validate()
+    if not problems:
+        print("\nno configuration problems found")
+        return 0
+
+    print("\nproblems")
+    for problem in problems:
+        stream = sys.stderr if problem.level == "error" else sys.stdout
+        print(f"  {problem}", file=stream)
+    return 1 if any(p.level == "error" for p in problems) else 0
+
+
+def cmd_demo(args: argparse.Namespace) -> int:
+    """Seed labelled synthetic signals so the dashboard has something to show."""
+    settings = get_settings()
+    with db.session(settings.db_path) as conn:
+        inserted = demo.seed(conn)
+    print(f"seeded {inserted} synthetic demo signals (source='{demo.DEMO_SOURCE}')")
+    print("These rows are fictional sample data, not real news. Delete with:")
+    print(f"  sqlite3 {settings.db_path} \"DELETE FROM items WHERE source = '{demo.DEMO_SOURCE}'\"")
+    return 0
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    """Run the dashboard, the API, and the scheduled pipeline in one process."""
+    import uvicorn
+
+    settings = get_settings()
+    errors = settings.errors()
+    if errors:
+        for problem in errors:
+            print(f"  {problem}", file=sys.stderr)
+        print("refusing to start with configuration errors (see `doctor`)", file=sys.stderr)
+        return 2
+
+    host = args.host or settings.host
+    port = args.port or settings.port
+    print(f"serving on http://{host}:{port} (env={settings.env})")
+    uvicorn.run(
+        "ai_market.web.app:get_asgi_app",
+        factory=True,
+        host=host,
+        port=port,
+        log_config=None,  # logging is already configured, with redaction
+        access_log=False,
+    )
+    return 0
 
 
 def cmd_dispatch(args: argparse.Namespace) -> int:
@@ -260,13 +330,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_history.set_defaults(func=cmd_history)
 
     sub.add_parser("stats", help="counts by table").set_defaults(func=cmd_stats)
+    sub.add_parser("doctor", help="check configuration and database health").set_defaults(
+        func=cmd_doctor
+    )
+    sub.add_parser("demo", help="seed labelled synthetic signals for a local demo").set_defaults(
+        func=cmd_demo
+    )
+
+    p_serve = sub.add_parser("serve", help="run the dashboard, API, and scheduler")
+    p_serve.add_argument("--host", help="overrides AIM_HOST")
+    p_serve.add_argument("--port", type=int, help="overrides AIM_PORT")
+    p_serve.set_defaults(func=cmd_serve)
     return parser
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    _configure_logging(args.verbose)
+    _configure_logging(args.verbose, get_settings())
     return int(args.func(args))
 
 

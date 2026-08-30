@@ -5,17 +5,23 @@ the item is about, what kind of event it is, which layers of the AI stack it
 touches, a one-sentence factual summary, and how consequential it is. That
 replaces the older two-step classifier + activity-scoring agents - the layer
 tag now falls out of the same pass that extracts the entities.
+
+Failures are sorted into three kinds, because they need three responses:
+a config error stops the whole run, a transient error is retried with backoff,
+and anything else counts against the item and moves on.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Optional, Protocol
+import time
+from typing import Any, Callable, Optional, Protocol
 
 import anthropic
 
 from ..config import Settings, get_settings
 from ..models import ImpactAnalysis, Item
+from ..retry import retry_call
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +81,10 @@ class AnalyzerConfigError(AnalyzerError):
     """The analyzer is misconfigured - retrying other items will not help."""
 
 
+class TransientAnalyzerError(AnalyzerError):
+    """A failure a retry can plausibly fix: throttling, 5xx, a dropped connection."""
+
+
 class Analyzer(Protocol):
     """The seam the pipeline depends on, so tests can supply a stub."""
 
@@ -86,9 +96,12 @@ class ImpactAnalyzer:
         self,
         client: Optional[anthropic.Anthropic] = None,
         settings: Optional[Settings] = None,
+        sleep: Optional[Callable[[float], None]] = None,
     ) -> None:
         self.settings = settings or get_settings()
         self._client = client
+        # Injectable so retry behaviour is testable without real waiting.
+        self._sleep = sleep or time.sleep
 
     @property
     def client(self) -> anthropic.Anthropic:
@@ -108,14 +121,35 @@ class ImpactAnalyzer:
         return self.settings.model
 
     def analyze(self, item: Item) -> ImpactAnalysis:
+        """Analyze one item, retrying only the failures a retry can fix."""
         prompt = USER_TEMPLATE.format(
             source=item.source,
             published=item.published_at or "unknown",
             title=item.title,
             body=item.summary or "(no body text available - judge from the title alone)",
         )
+        response = retry_call(
+            lambda: self._call(prompt, item),
+            attempts=self.settings.analyzer_attempts,
+            base_delay=self.settings.analyzer_backoff,
+            retry_on=(TransientAnalyzerError,),
+            description=f"impact analysis of {item.url}",
+            sleep=self._sleep,
+        )
+
+        if response.stop_reason == "refusal":
+            detail = getattr(response.stop_details, "explanation", None)
+            raise AnalysisRefused(f"model refused to analyze {item.url}: {detail}")
+
+        parsed = response.parsed_output
+        if parsed is None:
+            raise AnalyzerError(f"no structured output returned for {item.url}")
+        return parsed
+
+    def _call(self, prompt: str, item: Item) -> Any:
+        """One API call, with every failure mapped to a transient or permanent type."""
         try:
-            response = self.client.beta.messages.parse(
+            return self.client.beta.messages.parse(
                 model=self.model,
                 max_tokens=self.settings.max_tokens,
                 system=SYSTEM_PROMPT,
@@ -129,20 +163,19 @@ class ImpactAnalyzer:
             )
         except anthropic.AuthenticationError as exc:
             raise AnalyzerConfigError(f"Anthropic rejected the credentials: {exc}") from exc
+        except anthropic.PermissionDeniedError as exc:
+            raise AnalyzerConfigError(f"Anthropic denied the request: {exc}") from exc
         except anthropic.NotFoundError as exc:
-            raise AnalyzerError(f"model {self.model!r} not available: {exc}") from exc
+            # A missing model is a deployment mistake, not a per-item problem.
+            raise AnalyzerConfigError(f"model {self.model!r} not available: {exc}") from exc
         except anthropic.RateLimitError as exc:
-            raise AnalyzerError(f"rate limited analyzing {item.url}: {exc}") from exc
+            raise TransientAnalyzerError(f"rate limited analyzing {item.url}: {exc}") from exc
         except anthropic.APIStatusError as exc:
+            status = getattr(exc, "status_code", 0) or 0
+            if status >= 500 or status in (408, 409):
+                raise TransientAnalyzerError(
+                    f"upstream {status} analyzing {item.url}: {exc}"
+                ) from exc
             raise AnalyzerError(f"API error analyzing {item.url}: {exc}") from exc
         except anthropic.APIConnectionError as exc:
-            raise AnalyzerError(f"connection error analyzing {item.url}: {exc}") from exc
-
-        if response.stop_reason == "refusal":
-            detail = getattr(response.stop_details, "explanation", None)
-            raise AnalysisRefused(f"model refused to analyze {item.url}: {detail}")
-
-        parsed = response.parsed_output
-        if parsed is None:
-            raise AnalyzerError(f"no structured output returned for {item.url}")
-        return parsed
+            raise TransientAnalyzerError(f"connection error analyzing {item.url}: {exc}") from exc

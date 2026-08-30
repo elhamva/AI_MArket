@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Market Signal</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #ffffff; --border: #e3e2dd; --ink: #1d1c1a;
+    --muted: #6b6862; --accent: #b4551f; --accent-soft: #f4e6dc;
+    --hardware: #b4551f; --infrastructure: #2f6f6b; --models: #4a4a8f; --applications: #7a5b2e;
+    --ok: #2f6f4f; --warn: #8a6d1f; --bad: #9b3226;
+    --radius: 10px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16161a; --panel: #1e1e23; --border: #32323a; --ink: #ecebe7;
+      --muted: #9a978f; --accent: #e08a54; --accent-soft: #33251c;
+      --hardware: #e08a54; --infrastructure: #67b5ae; --models: #9a9ae0; --applications: #cba76a;
+      --ok: #6cc08c; --warn: #d6b45a; --bad: #e0796c;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  a { color: inherit; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 20px 64px; }
+
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; justify-content: space-between; }
+  h1 { font-size: 21px; margin: 0; letter-spacing: -0.01em; }
+  h1 span { color: var(--muted); font-weight: 400; }
+  .status { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; vertical-align: 1px; }
+  .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.bad { background: var(--bad); }
+
+  .notice {
+    margin: 16px 0 22px; padding: 10px 14px; border-radius: var(--radius);
+    background: var(--accent-soft); border: 1px solid var(--border);
+    font-size: 13px; color: var(--ink);
+  }
+
+  .grid { display: grid; gap: 14px; }
+  .tiles { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin-bottom: 14px; }
+  .layers { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); margin-bottom: 26px; }
+
+  .card {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 14px 16px;
+  }
+  .card .label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+  .card .value { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 4px; }
+  .card .sub { font-size: 12.5px; color: var(--muted); }
+
+  .layer-card { border-left: 3px solid var(--border); }
+  .layer-card[data-layer="hardware"] { border-left-color: var(--hardware); }
+  .layer-card[data-layer="infrastructure"] { border-left-color: var(--infrastructure); }
+  .layer-card[data-layer="models"] { border-left-color: var(--models); }
+  .layer-card[data-layer="applications"] { border-left-color: var(--applications); }
+
+  .cols { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 22px; align-items: start; }
+  @media (max-width: 880px) { .cols { grid-template-columns: 1fr; } }
+
+  h2 { font-size: 14px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); margin: 0 0 10px; }
+
+  .filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  select, input, button {
+    font: inherit; font-size: 13.5px; color: var(--ink); background: var(--panel);
+    border: 1px solid var(--border); border-radius: 7px; padding: 6px 9px;
+  }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+
+  .signal { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 13px 15px; margin-bottom: 10px; }
+  .signal .top { display: flex; gap: 10px; align-items: baseline; justify-content: space-between; }
+  .signal .title { font-weight: 600; text-decoration: none; }
+  .signal .title:hover { color: var(--accent); }
+  .signal .copy { font-size: 13.5px; color: var(--muted); margin-top: 5px; }
+  .meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+  .tag {
+    font-size: 11.5px; padding: 2px 8px; border-radius: 999px;
+    border: 1px solid var(--border); color: var(--muted); white-space: nowrap;
+  }
+  .tag.layer[data-layer="hardware"] { color: var(--hardware); border-color: var(--hardware); }
+  .tag.layer[data-layer="infrastructure"] { color: var(--infrastructure); border-color: var(--infrastructure); }
+  .tag.layer[data-layer="models"] { color: var(--models); border-color: var(--models); }
+  .tag.layer[data-layer="applications"] { color: var(--applications); border-color: var(--applications); }
+  .tag.event { color: var(--ink); }
+  .score { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 13px; white-space: nowrap; }
+
+  ul.plain { list-style: none; margin: 0; padding: 0; }
+  ul.plain li { padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13.5px; }
+  ul.plain li:last-child { border-bottom: 0; }
+  .row { display: flex; justify-content: space-between; gap: 10px; }
+  .st { font-size: 11.5px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); }
+  .st.sent, .st.console { color: var(--ok); border-color: var(--ok); }
+  .st.rate_limited, .st.capped { color: var(--warn); border-color: var(--warn); }
+  .st.failed { color: var(--bad); border-color: var(--bad); }
+  .empty { color: var(--muted); font-size: 13.5px; padding: 10px 0; }
+  footer { margin-top: 34px; padding-top: 16px; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>AI Market Signal <span>— hardware · infrastructure · models · applications</span></h1>
+    <div class="status" id="status"><span class="dot"></span>connecting…</div>
+  </header>
+
+  <p class="notice" id="disclaimer">Informational monitoring only. Not investment advice.</p>
+
+  <div class="grid tiles" id="tiles"></div>
+  <div class="grid layers" id="layerTiles"></div>
+
+  <div class="cols">
+    <section>
+      <h2>Signals</h2>
+      <div class="filters">
+        <select id="fLayer">
+          <option value="">all layers</option>
+          <option value="hardware">hardware</option>
+          <option value="infrastructure">infrastructure</option>
+          <option value="models">models</option>
+          <option value="applications">applications</option>
+        </select>
+        <select id="fEvent">
+          <option value="">all event types</option>
+          <option value="regulatory_action">regulatory action</option>
+          <option value="supply_disruption">supply disruption</option>
+          <option value="earnings_surprise">earnings surprise</option>
+          <option value="product_launch">product launch</option>
+          <option value="partnership_funding">partnership / funding</option>
+          <option value="competitive_threat">competitive threat</option>
+          <option value="other">other</option>
+        </select>
+        <select id="fScore">
+          <option value="">any impact</option>
+          <option value="40">impact ≥ 40</option>
+          <option value="60">impact ≥ 60</option>
+          <option value="80">impact ≥ 80</option>
+        </select>
+        <button id="refresh" type="button">Refresh</button>
+      </div>
+      <div id="signals"><p class="empty">Loading…</p></div>
+    </section>
+
+    <aside>
+      <h2>Recent alerts</h2>
+      <div class="card"><ul class="plain" id="alerts"><li class="empty">Loading…</li></ul></div>
+
+      <h2 style="margin-top:22px">Most active entities (7d)</h2>
+      <div class="card"><ul class="plain" id="entities"><li class="empty">Loading…</li></ul></div>
+
+      <h2 style="margin-top:22px">Feeds</h2>
+      <div class="card"><ul class="plain" id="feeds"><li class="empty">Loading…</li></ul></div>
+    </aside>
+  </div>
+
+  <footer id="footer">Informational signal tool — activity detected, never a recommendation.</footer>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const human = (s) => String(s ?? "").replace(/_/g, " ");
+const when = (s) => {
+  if (!s) return "";
+  const d = new Date(s);
+  return isNaN(d) ? s : d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+};
+
+async function api(path) {
+  const res = await fetch(path, { headers: { Accept: "application/json" } });
+  if (!res.ok) throw new Error(path + " -> " + res.status);
+  return res.json();
+}
+
+function tile(label, value, sub) {
+  return `<div class="card"><div class="label">${esc(label)}</div>
+    <div class="value">${esc(value)}</div>
+    ${sub ? `<div class="sub">${esc(sub)}</div>` : ""}</div>`;
+}
+
+function renderStats(data) {
+  const c = data.counters;
+  $("tiles").innerHTML = [
+    tile("Items tracked", c.items, `${c.analyzed} analyzed`),
+    tile("Awaiting analysis", c.pending, c.abandoned ? `${c.abandoned} abandoned` : "queue clear"),
+    tile("Alerts delivered", c.alerts_sent, `${c.rate_limited ?? c.alerts_rate_limited} rate limited · ${c.alerts_capped} capped`),
+    tile("Active watchlists", c.watchlists, c.alerts_failed ? `${c.alerts_failed} failed sends` : "no failed sends"),
+  ].join("");
+
+  $("layerTiles").innerHTML = Object.entries(data.layers_7d).map(([layer, n]) =>
+    `<div class="card layer-card" data-layer="${esc(layer)}">
+       <div class="label">${esc(layer)}</div>
+       <div class="value">${esc(n)}</div>
+       <div class="sub">items in the last 7 days</div>
+     </div>`).join("");
+
+  $("entities").innerHTML = (data.top_entities_7d || []).length
+    ? data.top_entities_7d.map((e) =>
+        `<li class="row"><span>${esc(e.name)}</span>
+         <span class="score">${esc(e.mentions)}× · peak ${esc(e.peak_score ?? "–")}</span></li>`).join("")
+    : `<li class="empty">Nothing analyzed in the last 7 days.</li>`;
+
+  const s = data.scheduler || {};
+  const cls = s.last_status === "ok" || s.last_status === "never_run" ? "ok"
+            : s.last_status === "misconfigured" ? "warn" : "bad";
+  const detail = s.enabled ? `every ${s.interval_seconds}s` : "manual runs only";
+  $("status").innerHTML =
+    `<span class="dot ${cls}"></span>${esc(detail)} · last run ${esc(s.last_run_at ? when(s.last_run_at) : "never")} (${esc(human(s.last_status))})`;
+  if (data.disclaimer) $("disclaimer").textContent = data.disclaimer;
+}
+
+function renderSignals(rows) {
+  if (!rows.length) {
+    $("signals").innerHTML = `<p class="empty">No signals match these filters yet.</p>`;
+    return;
+  }
+  $("signals").innerHTML = rows.map((s) => `
+    <article class="signal">
+      <div class="top">
+        <a class="title" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a>
+        <span class="score">${s.impact_score ?? "–"}<span style="color:var(--muted);font-weight:400">/100</span></span>
+      </div>
+      ${s.alert_copy ? `<div class="copy">${esc(s.alert_copy)}</div>` : ""}
+      <div class="meta">
+        ${s.event_type ? `<span class="tag event">${esc(human(s.event_type))}</span>` : ""}
+        ${(s.layers || []).map((l) => `<span class="tag layer" data-layer="${esc(l)}">${esc(l)}</span>`).join("")}
+        ${(s.entities || []).slice(0, 4).map((e) => `<span class="tag">${esc(e)}</span>`).join("")}
+        <span class="tag">${esc(s.source)}</span>
+        <span class="tag">${esc(when(s.published_at || s.analyzed_at))}</span>
+      </div>
+    </article>`).join("");
+}
+
+function renderAlerts(rows) {
+  $("alerts").innerHTML = rows.length
+    ? rows.map((a) => `<li>
+        <div class="row"><span>${esc(a.user_id)} · ${esc(a.channel)}</span>
+        <span class="st ${esc(a.status)}">${esc(human(a.status))}</span></div>
+        <div style="color:var(--muted);font-size:12.5px">${esc(a.title)}</div>
+        <div style="color:var(--muted);font-size:11.5px">${esc(when(a.sent_at || a.created_at))}</div>
+      </li>`).join("")
+    : `<li class="empty">No alerts yet.</li>`;
+}
+
+function renderFeeds(rows) {
+  $("feeds").innerHTML = rows.length
+    ? rows.map((f) => `<li class="row">
+        <span>${esc(f.name)}</span>
+        <span class="st ${f.consecutive_failures ? "failed" : "sent"}">${esc(f.last_status)}</span>
+      </li>`).join("")
+    : `<li class="empty">No feed has been polled yet.</li>`;
+}
+
+async function loadSignals() {
+  const params = new URLSearchParams({ limit: "40" });
+  if ($("fLayer").value) params.set("layer", $("fLayer").value);
+  if ($("fEvent").value) params.set("event_type", $("fEvent").value);
+  if ($("fScore").value) params.set("min_score", $("fScore").value);
+  try { renderSignals(await api("/api/signals?" + params)); }
+  catch (e) { $("signals").innerHTML = `<p class="empty">Could not load signals: ${esc(e.message)}</p>`; }
+}
+
+async function loadAll() {
+  await Promise.all([
+    api("/api/stats").then(renderStats).catch(() => {
+      $("status").innerHTML = `<span class="dot bad"></span>API unreachable`;
+    }),
+    api("/api/alerts?limit=8").then(renderAlerts).catch(() => {}),
+    api("/api/feeds").then(renderFeeds).catch(() => {}),
+    loadSignals(),
+  ]);
+}
+
+["fLayer", "fEvent", "fScore"].forEach((id) => $(id).addEventListener("change", loadSignals));
+$("refresh").addEventListener("click", loadAll);
+loadAll();
+setInterval(loadAll, 60000);
+</script>
+</body>
+</html>

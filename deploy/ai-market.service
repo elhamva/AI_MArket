@@ -1,0 +1,33 @@
+# Systemd unit for a bare-metal or VM deployment.
+#   sudo cp deploy/ai-market.service /etc/systemd/system/
+#   sudo systemctl enable --now ai-market
+#
+# The in-process scheduler handles the run interval, so no timer unit is needed.
+# To drive runs from cron instead, set AIM_RUN_INTERVAL_SECONDS=0 and schedule
+# `ai-market run` separately.
+[Unit]
+Description=AI Market Signal pipeline and dashboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=ai-market
+Group=ai-market
+WorkingDirectory=/opt/ai-market
+EnvironmentFile=/etc/ai-market/env
+ExecStartPre=/opt/ai-market/.venv/bin/python -m ai_market doctor
+ExecStart=/opt/ai-market/.venv/bin/python -m ai_market serve
+Restart=on-failure
+RestartSec=10
+
+# The service needs its data directory and nothing else on the filesystem.
+StateDirectory=ai-market
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ReadWritePaths=/var/lib/ai-market
+
+[Install]
+WantedBy=multi-user.target

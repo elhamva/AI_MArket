@@ -8,7 +8,13 @@ channel. Delivery policy lives here:
   idempotent, so a crashed run can simply be re-run;
 * at most one alert per user per rate-limit window (1 hour by default).
   A suppressed alert is recorded with status ``rate_limited`` rather than
-  retried later, so a user never receives an hour-old item as breaking news.
+  retried later, so a user never receives an hour-old item as breaking news;
+* a hard ceiling per user per rolling 24 hours, recorded as ``capped``. SMS
+  bills per message, so this is what stops an unusually loud news day from
+  turning into an unbudgeted invoice.
+
+Both limits are checked before a channel is touched, so a suppressed alert
+costs nothing.
 """
 
 from __future__ import annotations
@@ -35,7 +41,7 @@ class DispatchResult:
     item_id: int
     watchlist_id: int
     user_id: str
-    status: str  # sent | console | failed | rate_limited | skipped
+    status: str  # sent | console | failed | rate_limited | capped | skipped
     reason: str = ""
 
     @property
@@ -117,6 +123,24 @@ class AlertDispatcher:
         errors = "; ".join(r.error or "unknown error" for r in results)
         return DeliveryResult(False, "failed", error=errors), subject, email_body
 
+    # -- delivery policy ------------------------------------------------
+
+    def _suppression(
+        self, conn: sqlite3.Connection, watchlist: Watchlist, now: datetime
+    ) -> Optional[tuple[str, str]]:
+        """(status, reason) when this user must not be alerted now, else None."""
+        if not db.within_rate_limit(conn, watchlist.user_id, self.settings.rate_limit_seconds, now):
+            return (
+                "rate_limited",
+                f"user already alerted within {self.settings.rate_limit_seconds}s",
+            )
+        if not db.within_daily_cap(conn, watchlist.user_id, self.settings.daily_alert_cap, now):
+            return (
+                "capped",
+                f"user hit the {self.settings.daily_alert_cap}/24h alert ceiling",
+            )
+        return None
+
     # -- main loop ------------------------------------------------------
 
     def dispatch_item(
@@ -167,7 +191,9 @@ class AlertDispatcher:
                 )
                 continue
 
-            if not db.within_rate_limit(conn, watchlist.user_id, self.settings.rate_limit_seconds, now):
+            suppressed = self._suppression(conn, watchlist, now)
+            if suppressed is not None:
+                status, reason = suppressed
                 db.record_alert(
                     conn,
                     item_id=item.id,
@@ -176,16 +202,10 @@ class AlertDispatcher:
                     channel=watchlist.channel.value,
                     subject="",
                     body=copy,
-                    status="rate_limited",
+                    status=status,
                 )
                 results.append(
-                    DispatchResult(
-                        item.id,
-                        watchlist.id,
-                        watchlist.user_id,
-                        "rate_limited",
-                        f"user already alerted within {self.settings.rate_limit_seconds}s",
-                    )
+                    DispatchResult(item.id, watchlist.id, watchlist.user_id, status, reason)
                 )
                 continue
 

@@ -3,6 +3,13 @@ from .impact_analyzer import (
     AnalyzerConfigError,
     AnalyzerError,
     ImpactAnalyzer,
+    TransientAnalyzerError,
 )
 
-__all__ = ["ImpactAnalyzer", "AnalyzerError", "AnalyzerConfigError", "AnalysisRefused"]
+__all__ = [
+    "ImpactAnalyzer",
+    "AnalyzerError",
+    "AnalyzerConfigError",
+    "AnalysisRefused",
+    "TransientAnalyzerError",
+]
